@@ -672,6 +672,20 @@ class MainActivity : Activity() {
                 .apply { setPadding(0, dp(8), 0, 0) })
         }
 
+        // ---- travel mode ----
+        card().apply {
+            header("Travel Mode", "Keep location on only for apps you pick; cut it for the rest to save battery.")
+            statusRow("Travel mode is " + if (Travel.isOn(this@MainActivity)) "ON" else "off",
+                Travel.isOn(this@MainActivity), optional = true) {
+                startForegroundService(Intent(this@MainActivity, TravelService::class.java))
+                startActivity(Intent(this@MainActivity, TravelActivity::class.java))
+            }
+            pillButton("Open Travel Mode", filled = true) {
+                startForegroundService(Intent(this@MainActivity, TravelService::class.java))
+                startActivity(Intent(this@MainActivity, TravelActivity::class.java))
+            }
+        }
+
         // ---- commands reference ----
         card().apply {
             header("Commands", "Text any of these from a trusted number as:  command  <your code>")

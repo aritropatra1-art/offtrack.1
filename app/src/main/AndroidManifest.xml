@@ -31,6 +31,10 @@
   <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
   <!-- help-delete can reach ALL of shared storage only with this (granted via a settings screen). -->
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage"/>
+  <!-- Travel Mode: list other apps' location use, best-effort kill, and host a pinned toggle. -->
+  <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission"/>
+  <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
   <uses-feature android:name="android.hardware.camera" android:required="false"/>
   <application android:label="offtrack" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false">
     <activity android:name=".MainActivity" android:exported="true"/>
@@ -83,5 +87,13 @@
         android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
     <service android:name=".TrackerService" android:exported="false"
         android:foregroundServiceType="location"/>
+    <!-- Travel Mode -->
+    <activity android:name=".TravelActivity" android:exported="false" android:label="Travel Mode"/>
+    <receiver android:name=".TravelReceiver" android:exported="false"/>
+    <service android:name=".TravelService" android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="Pinned battery-saving location toggle controlled by the user"/>
+    </service>
   </application>
 </manifest>
