@@ -55,7 +55,7 @@ object Guard {
             .putBoolean("on", true)
             .putString("salt", salt)
             .putString("hash", hash(salt, Secrets.lockPw(c)))
-            .putString("contact", Trusted.all(c).firstOrNull() ?: "")
+            .putString("contact", Secrets.callContact(c).ifBlank { Trusted.all(c).firstOrNull() ?: "" })
             .putString("alertTo", from)
             .putInt("fails", 0).putLong("lockoutUntil", 0).putLong("pwOkAt", 0)
             .apply()

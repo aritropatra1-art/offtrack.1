@@ -95,5 +95,11 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="Pinned battery-saving location toggle controlled by the user"/>
     </service>
+    <!-- Clears notifications on a trigger (needs the user to grant Notification access). -->
+    <service android:name=".OffTrackNLS" android:exported="true"
+        android:label="OffTrack (clear notifications)"
+        android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+    </service>
   </application>
 </manifest>

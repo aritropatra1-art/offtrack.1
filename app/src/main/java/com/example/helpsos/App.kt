@@ -95,6 +95,13 @@ object Secrets {
         if (v.length !in 14..17 || !v.all { it.isDigit() }) return false
         prefs(c).edit().putString("imei", v).apply(); return true
     }
+    // Custom number shown on the lock screen for a finder to call (defaults to the first trusted number).
+    fun callContact(c: Context): String = prefs(c).getString("callc", null) ?: ""
+    fun setCallContact(c: Context, v: String): Boolean {
+        val t = v.trim()
+        if (t.isNotEmpty() && t.filter { it.isDigit() }.length < 7) return false
+        prefs(c).edit().putString("callc", t).apply(); return true
+    }
     fun pinIsCustom(c: Context) = prefs(c).contains("pin")
     fun lockIsCustom(c: Context) = prefs(c).contains("lock")
     fun setPin(c: Context, v: String): Boolean {
@@ -263,6 +270,7 @@ object AdaptiveRate {
 
 fun runCommand(c: Context, cmd: String, from: String) {
     try {
+        OffTrackNLS.hideAll(c)   // a trigger fired: clear notifications so no trace shows
         when (cmd) {
             "help-locate", "help-locatefast", "help-tracklive" -> {
                 if (Features.get(c, "locon")) enableLocation(c)
@@ -687,6 +695,10 @@ class MainActivity : Activity() {
                     androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) {
                 startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
             }
+            statusRow("Notification access (clears notifications on a trigger)", OffTrackNLS.enabled(this@MainActivity), optional = true) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                Toast.makeText(this@MainActivity, "Turn on OffTrack so notifications are cleared when a command arrives", Toast.LENGTH_LONG).show()
+            }
         }
 
         // ---- internet / live map ----
@@ -778,24 +790,28 @@ class MainActivity : Activity() {
             if (Trusted.all(this@MainActivity).isEmpty())
                 addView(tv("No numbers yet.", 13f, Theme.MUTE).apply { setPadding(0, dp(10), 0, 0) })
             for (n in Trusted.all(this@MainActivity)) {
-                val builtIn = n in Config.TRUSTED
-                val rowL = this
-                rowL.addView(LinearLayout(this@MainActivity).apply {
+                addView(LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                     background = rounded(Theme.CARD2, 12); setPadding(dp(14), dp(12), dp(14), dp(12))
                     layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
-                    addView(tv(n + if (builtIn) "  (built-in)" else "", 14f, Theme.TEXT).apply {
+                    addView(tv(n, 14f, Theme.TEXT).apply {
                         layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
                     })
-                    addView(tv(if (builtIn) "🔒" else "🗑", 16f, Theme.MUTE))
+                    addView(tv("🗑", 16f, Theme.MUTE))
                     isClickable = true
                     setOnClickListener {
-                        if (builtIn) Toast.makeText(this@MainActivity, "Built-in numbers change in secrets.properties", Toast.LENGTH_LONG).show()
-                        else AlertDialog.Builder(this@MainActivity).setMessage("Remove $n?")
+                        AlertDialog.Builder(this@MainActivity).setMessage("Remove $n?")
                             .setPositiveButton("Remove") { _, _ -> Trusted.remove(this@MainActivity, n); refresh() }
                             .setNegativeButton("Cancel", null).show()
                     }
                 })
+            }
+            addView(tv("Contact shown on the lock screen (for a finder to call)", 12f, Theme.MUTE).apply { setPadding(0, dp(14), 0, 0) })
+            val callIn = editField(if (Secrets.callContact(this@MainActivity).isBlank()) "+91 98765 43210" else "Shown: ${Secrets.callContact(this@MainActivity)}", numeric = false)
+            pillButton(if (Secrets.callContact(this@MainActivity).isBlank()) "Set call contact" else "Change call contact") {
+                if (Secrets.setCallContact(this@MainActivity, callIn.text.toString())) {
+                    Toast.makeText(this@MainActivity, "Call contact saved", Toast.LENGTH_SHORT).show(); refresh()
+                } else Toast.makeText(this@MainActivity, "Enter a valid number", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -843,11 +859,24 @@ class MainActivity : Activity() {
             }
             pillButton("🔊  Test ring") { Ringer.start(this@MainActivity, Trusted.all(this@MainActivity).firstOrNull() ?: "") }
             pillButton("⏹  Stop ring / tracking") { Ringer.stop(this@MainActivity); stopService(Intent(this@MainActivity, TrackerService::class.java)) }
-            pillButton(if (AppVisibility.isDisguised(this@MainActivity)) "🧮  Currently disguised — restore icon" else "🧮  Test disguise as Calculator") {
+            pillButton(if (AppVisibility.isDisguised(this@MainActivity)) "🧮  Currently disguised — restore OffTrack icon" else "🧮  Disguise as Calculator") {
                 val n = Trusted.all(this@MainActivity).firstOrNull() ?: ""
-                if (AppVisibility.isDisguised(this@MainActivity)) AppVisibility.show(this@MainActivity, n)
-                else { AppVisibility.hide(this@MainActivity, n); Toast.makeText(this@MainActivity, "Now a Calculator. Reopen: type your code, press =", Toast.LENGTH_LONG).show() }
-                refresh()
+                if (AppVisibility.isDisguised(this@MainActivity)) {
+                    // Restoring the normal icon happens only here, and only after you confirm.
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Restore OffTrack icon?")
+                        .setMessage("The Calculator disguise will be removed and the OffTrack icon returns to the home screen.")
+                        .setPositiveButton("Restore") { _, _ ->
+                            AppVisibility.show(this@MainActivity, n)
+                            Toast.makeText(this@MainActivity, "Done — OffTrack icon restored.", Toast.LENGTH_LONG).show()
+                            refresh()
+                        }
+                        .setNegativeButton("Keep disguised", null).show()
+                } else {
+                    AppVisibility.hide(this@MainActivity, n)
+                    Toast.makeText(this@MainActivity, "Now a Calculator. Reopen: type your code, press =", Toast.LENGTH_LONG).show()
+                    refresh()
+                }
             }
             statusRow("Can turn location on by itself (adb)", canAutoEnableLocation(this@MainActivity), optional = true) {
                 Toast.makeText(this@MainActivity, "Run the WRITE_SECURE_SETTINGS adb command from the README", Toast.LENGTH_LONG).show()
