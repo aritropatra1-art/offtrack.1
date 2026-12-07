@@ -1,0 +1,47 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>offtrack — live location</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+ html,body,#m{height:100%;margin:0}
+ #i{position:fixed;z-index:999;top:10px;left:10px;right:10px;background:#0B1420ee;color:#F2F6FB;
+    padding:10px 14px;border-radius:12px;font:14px system-ui,sans-serif;box-shadow:0 4px 16px #0006}
+ #i b{color:#FF6B35}
+</style>
+</head><body><div id="i"><b>offtrack</b> — connecting…</div><div id="m"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+// Asked once and kept in this browser only (never committed to git)
+let DB=localStorage.getItem("db"), KEY=localStorage.getItem("key");
+if(!DB||!KEY){DB=prompt("Firebase DB URL (DB_URL)");KEY=prompt("Secret key (DB_KEY)");
+  if(DB&&KEY){localStorage.setItem("db",DB);localStorage.setItem("key",KEY);}}
+DB=(DB||"").replace(/\/$/,"");
+// Map tiles. For a COMMERCIAL launch, set your own provider's URL template + attribution:
+//   localStorage.setItem("tileUrl","https://api.maptiler.com/maps/streets/{z}/{x}/{y}.png?key=YOUR_KEY")
+//   localStorage.setItem("tileAttr","© MapTiler © OpenStreetMap contributors")
+// The default below (tile.openstreetmap.org) is dev-only — OSM's policy forbids commercial/heavy use.
+const TILE_URL=localStorage.getItem("tileUrl")||'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_ATTR=localStorage.getItem("tileAttr")||'© OpenStreetMap contributors';
+const map=L.map('m').setView([20,0],2);
+L.tileLayer(TILE_URL,{maxZoom:19,attribution:TILE_ATTR}).addTo(map);
+const info=document.getElementById('i');
+let mk,ci,first=true;
+const trail=L.polyline([],{color:'#FF6B35',weight:4,opacity:.8}).addTo(map);
+
+function draw(d){
+  if(!d||d.lat==null)return;
+  const p=[d.lat,d.lon];
+  if(!mk){mk=L.marker(p).addTo(map);ci=L.circle(p,{radius:d.acc||20,color:'#FF6B35'}).addTo(map);}
+  else{mk.setLatLng(p);ci.setLatLng(p);ci.setRadius(d.acc||20);}
+  trail.addLatLng(p);
+  if(first){map.setView(p,17);first=false;} else map.panTo(p);
+  const spd=d.spd?(" · "+(d.spd*3.6).toFixed(0)+" km/h"):"";
+  info.innerHTML="<b>offtrack</b> — "+new Date(d.t).toLocaleTimeString()+" · ±"+Math.round(d.acc||0)+" m"+spd;
+}
+
+// Live stream of the current dot
+const es=new EventSource(DB+"/loc/"+KEY+"/latest.json");
+es.addEventListener('put',e=>{ const d=JSON.parse(e.data); draw(d&&d.data); });
+es.addEventListener('patch',e=>{ const d=JSON.parse(e.data); draw(d&&d.data); });
+es.onerror=()=>info.innerHTML="<b>offtrack</b> — waiting for the phone to come online…";
+</script></body></html>

@@ -1,0 +1,3 @@
+<resources>
+    <string name="guard_desc">Only acts after a help-locate SMS. Covers the screen with a lock so quick settings, airplane mode, location and the power menu cannot be used until you enter your offtrack password and then your fingerprint or face. It reads the screen only to spot and close those panels. Nothing is collected or sent.</string>
+</resources>

@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- calculator body -->
+    <path android:fillColor="#FFFFFF" android:pathData="M34,22 h40 a6,6 0 0 1 6,6 v52 a6,6 0 0 1 -6,6 h-40 a6,6 0 0 1 -6,-6 v-52 a6,6 0 0 1 6,-6 z"/>
+    <!-- screen -->
+    <path android:fillColor="#2CC06B" android:pathData="M37,30 h34 v12 h-34 z"/>
+    <!-- keys -->
+    <path android:fillColor="#9AA7B4" android:pathData="M38,49 h7 v7 h-7 z M50,49 h7 v7 h-7 z M62,49 h7 v7 h-7 z M38,60 h7 v7 h-7 z M50,60 h7 v7 h-7 z M38,71 h7 v7 h-7 z M50,71 h7 v7 h-7 z"/>
+    <!-- orange plus/equals column -->
+    <path android:fillColor="#FF9F0A" android:pathData="M62,60 h7 v18 h-7 z"/>
+</vector>
