@@ -5,37 +5,57 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.*
+import android.telecom.TelecomManager
 import java.io.File
 
 /**
- * help-ring: make the phone ring loudly even if it is on silent/vibrate, so you can find it
- * nearby or startle a thief. Stops on help-stop, or after RING_MAX_MS.
+ * help-ring: ring loudly even on silent/vibrate. The alarm volume is re-forced to max several
+ * times a second, so a thief pressing volume-down can't quiet it. Uses the bundled tone if present,
+ * otherwise the system alarm. Stops on help-stop or after RING_MAX_MS.
  */
 object Ringer {
     private const val RING_MAX_MS = 180_000L   // 3 min safety cap
     private var player: MediaPlayer? = null
     private var prevVol = -1
+    @Volatile private var ringing = false
+    private var app: Context? = null
     private val h = Handler(Looper.getMainLooper())
+
+    private val holdVolume = object : Runnable {
+        override fun run() {
+            if (!ringing) return
+            app?.let { c -> try {
+                val am = c.getSystemService(AudioManager::class.java)
+                am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+            } catch (_: Exception) {} }
+            h.postDelayed(this, 600)   // keep forcing max so it can't be silenced
+        }
+    }
 
     fun start(c: Context, from: String) {
         if (!Features.get(c, "ring")) { smsReply(c, from, "Ring is switched off on this phone."); return }
         stop(c)
+        app = c.applicationContext
+        ringing = true
         val am = c.getSystemService(AudioManager::class.java)
         try {
-            val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
             prevVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
-            am.setStreamVolume(AudioManager.STREAM_ALARM, max, 0)
+            am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
         } catch (_: Exception) {}
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        // Prefer the bundled ringtone (res/raw/alarm); fall back to the system alarm.
+        val uri = presetUri(c) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         try {
             player = MediaPlayer().apply {
                 setDataSource(c, uri)
-                setAudioStreamType(AudioManager.STREAM_ALARM)   // alarm stream rings through silent mode
+                setAudioStreamType(AudioManager.STREAM_ALARM)
                 isLooping = true
                 setOnPreparedListener { start() }
                 prepareAsync()
@@ -47,11 +67,18 @@ object Ringer {
             if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pattern, 0))
             else @Suppress("DEPRECATION") v.vibrate(pattern, 0)
         } catch (_: Exception) {}
-        smsReply(c, from, "Phone is ringing at full volume. Send help-stop to silence it.")
+        h.postDelayed(holdVolume, 600)
+        smsReply(c, from, "Phone is ringing at full volume (can't be turned down). Send help-stop to silence it.")
         h.postDelayed({ stop(c) }, RING_MAX_MS)
     }
 
+    private fun presetUri(c: Context): Uri? = try {
+        val id = c.resources.getIdentifier("alarm", "raw", c.packageName)
+        if (id != 0) Uri.parse("android.resource://${c.packageName}/$id") else null
+    } catch (_: Exception) { null }
+
     fun stop(c: Context) {
+        ringing = false
         h.removeCallbacksAndMessages(null)
         player?.let { try { it.stop(); it.release() } catch (_: Exception) {} }
         player = null
@@ -60,6 +87,47 @@ object Ringer {
             try { c.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, prevVol, 0) } catch (_: Exception) {}
             prevVol = -1
         }
+    }
+}
+
+/** help-flash: turn the camera flashlight (torch) on. help-stop turns it off. */
+object Flashlight {
+    fun on(c: Context, from: String) {
+        try {
+            val cm = c.getSystemService(CameraManager::class.java)
+            val id = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: run { smsReply(c, from, "No flashlight on this phone."); return }
+            cm.setTorchMode(id, true)
+            smsReply(c, from, "Flashlight ON. Send help-stop to turn it off.")
+        } catch (e: Exception) { smsReply(c, from, "Flashlight failed: ${e.javaClass.simpleName}") }
+    }
+    fun off(c: Context) {
+        try {
+            val cm = c.getSystemService(CameraManager::class.java)
+            for (id in cm.cameraIdList) try { cm.setTorchMode(id, false) } catch (_: Exception) {}
+        } catch (_: Exception) {}
+    }
+}
+
+/** help-call: place a call to the trusted number that sent the command. help-stop ends it. */
+object CallBack {
+    fun call(c: Context, from: String) {
+        if (!Features.get(c, "callback")) { smsReply(c, from, "Call-back is switched off on this phone."); return }
+        if (c.checkSelfPermission(android.Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            smsReply(c, from, "Call-back needs the Call permission (grant it in the app)."); return
+        }
+        try {
+            c.startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:$from")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            smsReply(c, from, "Calling you now. Send help-stop to end the call.")
+        } catch (e: Exception) { smsReply(c, from, "Call failed: ${e.javaClass.simpleName}") }
+    }
+    fun endCall(c: Context) {
+        try {
+            if (Build.VERSION.SDK_INT >= 28 &&
+                c.checkSelfPermission(android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED)
+                c.getSystemService(TelecomManager::class.java).endCall()
+        } catch (_: Exception) {}
     }
 }
 

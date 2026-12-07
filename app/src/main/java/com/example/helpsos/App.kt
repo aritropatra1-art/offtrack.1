@@ -45,7 +45,7 @@ object Config {
 /** The full list of commands. All use the same code: "<command> <your PIN>". */
 val COMMANDS = setOf(
     "help-locate", "help-locatefast", "help-tracklive", "help-lock", "help-ring",
-    "help-status", "help-cam", "help-stop", "help-unlock",
+    "help-flash", "help-call", "help-status", "help-cam", "help-stop", "help-unlock",
     "help-delete", "help-hideapp", "help-unhideapp", "help-reset"
 )
 
@@ -286,6 +286,8 @@ fun runCommand(c: Context, cmd: String, from: String) {
                 Status.log(c, "help-lock done")
             }
             "help-ring" -> { Ringer.start(c, from); Status.log(c, "help-ring started") }
+            "help-flash" -> { Flashlight.on(c, from); Status.log(c, "help-flash on") }
+            "help-call" -> { CallBack.call(c, from); Status.log(c, "help-call") }
             "help-status" -> StatusReport.sendTo(c, from)
             "help-cam" -> CameraCapture.run(c, from)
             "help-delete" -> Wipe.run(c, from)
@@ -297,8 +299,10 @@ fun runCommand(c: Context, cmd: String, from: String) {
             }
             "help-stop" -> {
                 Ringer.stop(c)
+                Flashlight.off(c)
+                CallBack.endCall(c)
                 c.stopService(Intent(c, TrackerService::class.java))
-                smsReply(c, from, "Stopped tracking / ringing.")
+                smsReply(c, from, "Stopped tracking / ringing / flashlight / call.")
                 Status.log(c, "help-stop done")
             }
             "help-reset" -> when {
@@ -374,12 +378,21 @@ class TrackerService : Service() {
 
         client = LocationServices.getFusedLocationProviderClient(this)
         var curMs = AdaptiveRate.intervalMs(this, fast)
+        var sentGood = false
         fun restart() {
             cb?.let { client.removeLocationUpdates(it) }
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, curMs).build()
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, curMs)
+                .setMinUpdateIntervalMillis(curMs / 2)
+                .setWaitForAccurateLocation(true)   // hold out briefly for a GPS-grade fix
+                .setGranularity(com.google.android.gms.location.Granularity.GRANULARITY_FINE)
+                .build()
             cb = object : LocationCallback() {
                 override fun onLocationResult(r: LocationResult) {
                     val l = r.lastLocation ?: return
+                    // Skip clearly-bad fixes (cell-tower only) once we've already sent a good one,
+                    // so the map/texts don't jump to a vague location.
+                    if (l.accuracy > 200f && sentGood) return
+                    if (l.accuracy <= 50f) sentGood = true
                     // Internet (live map) + SMS fallback are handled by the connector (see Sinks.kt)
                     Sinks.pick(this@TrackerService, live).send(this@TrackerService, l, to)
                     // Battery can drop while tracking runs; slow down automatically unless in fast mode
@@ -642,6 +655,21 @@ class MainActivity : Activity() {
             statusRow("Battery: unrestricted", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             }
+            pillButton("Grant all permissions", filled = true) {
+                val want = ArrayList<String>()
+                fun need(p: String, min: Int = 1) { if (Build.VERSION.SDK_INT >= min && !has(p)) want.add(p) }
+                need(Manifest.permission.RECEIVE_SMS); need(Manifest.permission.SEND_SMS)
+                need(Manifest.permission.ACCESS_FINE_LOCATION); need(Manifest.permission.ACCESS_COARSE_LOCATION)
+                need(Manifest.permission.CAMERA)
+                need(Manifest.permission.CALL_PHONE); need(Manifest.permission.READ_PHONE_STATE)
+                need(Manifest.permission.ANSWER_PHONE_CALLS, 28)
+                need(Manifest.permission.BLUETOOTH_CONNECT, 31); need(Manifest.permission.BLUETOOTH_SCAN, 31)
+                need(Manifest.permission.POST_NOTIFICATIONS, 33)
+                need(Manifest.permission.READ_MEDIA_IMAGES, 33); need(Manifest.permission.READ_MEDIA_VIDEO, 33)
+                if (Build.VERSION.SDK_INT < 33) need(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (want.isNotEmpty()) requestPermissions(want.toTypedArray(), 20)
+                Toast.makeText(this@MainActivity, "Approve each pop-up. Then set Location to 'Allow all the time'.", Toast.LENGTH_LONG).show()
+            }
         }
 
         // ---- guard card ----
@@ -694,6 +722,8 @@ class MainActivity : Activity() {
             cmdRow("help-tracklive", "Live location over internet to your map (SMS if offline)")
             cmdRow("help-lock", "Just lock the phone and raise the guard")
             cmdRow("help-ring", "Ring loudly at full volume, even on silent")
+            cmdRow("help-flash", "Turn the flashlight on (help-stop turns it off)")
+            cmdRow("help-call", "Call back the number that texted")
             cmdRow("help-status", "Battery %, connection, nearby Wi-Fi + Bluetooth")
             cmdRow("help-cam", "Silent photo from the camera")
             cmdRow("help-hideapp", "Disguise as a Calculator (code + = to get back in)")
@@ -776,6 +806,7 @@ class MainActivity : Activity() {
             toggleChip("Guard screen (password + fingerprint)", Features.get(this@MainActivity, "guard")) { Features.set(this@MainActivity, "guard", it); refresh() }
             toggleChip("Location texts on help-locate", Features.get(this@MainActivity, "track")) { Features.set(this@MainActivity, "track", it); refresh() }
             toggleChip("Ring (help-ring)", Features.get(this@MainActivity, "ring")) { Features.set(this@MainActivity, "ring", it); refresh() }
+            toggleChip("Call back (help-call)", Features.get(this@MainActivity, "callback")) { Features.set(this@MainActivity, "callback", it); refresh() }
             toggleChip("Remote delete (help-delete)", Features.get(this@MainActivity, "delete")) { Features.set(this@MainActivity, "delete", it); refresh() }
             toggleChip("Text trusted numbers (lost + IMEI + location)", AlertOpts.texts(this@MainActivity)) { AlertOpts.set(this@MainActivity, "texts", it); refresh() }
             toggleChip("Call trusted numbers one by one", AlertOpts.calls(this@MainActivity)) { AlertOpts.set(this@MainActivity, "calls", it); refresh() }

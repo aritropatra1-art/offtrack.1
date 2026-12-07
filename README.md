@@ -8,7 +8,9 @@ Emergency anti-loss app for **your own Android phone**. Text a command from a tr
 | `help-locatefast` | Same, but always the fast 30 s rate. |
 | `help-tracklive` | Live location over **internet** to your map; falls back to SMS when offline. |
 | `help-lock` | Just lock the phone and raise the guard. |
-| `help-ring` | Ring loudly at full volume, even on silent/vibrate. |
+| `help-ring` | Ring loudly at full volume, even on silent/vibrate (volume can't be turned down). |
+| `help-flash` | Turn on the flashlight (help-stop turns it off). |
+| `help-call` | Call back the trusted number that sent the command. |
 | `help-status` | Battery %, connection, nearby Wi-Fi + Bluetooth. |
 | `help-cam` | Silent photo from the camera. |
 | `help-hideapp` | Disguise the app as a Calculator so the thief can't find it. |
@@ -137,6 +139,12 @@ Honest limits (no app can beat these):
 - `help-hideapp` changes the home-screen **icon and name to "Calculator"**. Tapping it opens a real, working calculator — a thief sees nothing unusual. SMS commands and the guard keep working underneath.
 - **To get the real app back:** open the calculator, type your **command code** and press **=** . (Also works: dial `*#*#6338725#*#*`, or send `help-unhideapp`.)
 - Disguising is stronger than plain icon-hiding, which Android 10+ often blocks. On a few OEM launchers the icon may need a moment or a home-screen refresh to swap; SMS control is unaffected either way.
+
+## Sending captured photos
+A photo can only leave the phone over the **internet** (it's uploaded to the online connector when there's a connection). Android gives apps **no** way to auto-send an image through SMS (text-only), WhatsApp, or RCS, so **with no internet, a captured photo stays on the phone** until a connection returns.
+
+## Preset ring tone
+`help-ring` uses the system alarm by default. To use your own tone, drop an audio file named `alarm` (e.g. `alarm.ogg`) into `app/src/main/res/raw/` — offtrack picks it up automatically.
 
 ## App-open password (offtrack locks itself)
 Set an **app-open password** in "Your code & lock". After that, opening offtrack asks for it first, so even someone holding the unlocked phone can't open offtrack and change your settings or trusted numbers. Entering the calculator secret (code + =) counts as unlocking. This is separate from your command code and your guard lock password — three independent secrets.

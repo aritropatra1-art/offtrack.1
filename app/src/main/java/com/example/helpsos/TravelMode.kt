@@ -2,6 +2,7 @@ package com.example.helpsos
 
 import android.Manifest
 import android.app.*
+import android.app.admin.DevicePolicyManager
 import android.content.*
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
