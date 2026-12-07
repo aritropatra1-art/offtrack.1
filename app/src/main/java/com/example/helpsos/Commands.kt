@@ -164,9 +164,15 @@ object Wipe {
             // Clear the app's own captured photos too, so nothing is left behind
             File(c.filesDir, "photos").let { if (it.exists()) deleteTree(it) { } }
             val canAll = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager() else true
-            val note = if (!canAll) " (only media reached - grant 'All files access' in the app for everything)" else ""
-            smsReply(c, from, "Delete finished: $files files removed${if (failed > 0) ", $failed couldn't be removed" else ""}$note. Phone stays locked. For a full factory wipe use help-reset.")
-            Status.log(c, "help-delete: removed $files, failed $failed, phone locked")
+            // Without "All files access" (Android 11+), the raw File deletes above are blocked by
+            // scoped storage and return 0. Fall back to MediaStore to remove what we're allowed to.
+            val viaMedia = if (!canAll) mediaStoreWipe(c) else 0
+            val total = files + viaMedia
+            val note = if (!canAll)
+                " (no 'All files access' - removed app-reachable media only; grant it in the app, or use help-reset, for a full wipe)"
+            else ""
+            smsReply(c, from, "Delete finished: $total files removed${if (failed > 0) ", $failed couldn't be removed" else ""}$note. Phone stays locked. For a full factory wipe use help-reset.")
+            Status.log(c, "help-delete: removed $total (file=$files media=$viaMedia), failed $failed")
         }.start()
     }
 
@@ -174,6 +180,33 @@ object Wipe {
         if (f.isDirectory) f.listFiles()?.forEach { deleteTree(it, count) }
         if (f.isFile) count(f.delete())
         else if (f.isDirectory) f.delete()
+    }
+
+    /**
+     * Best-effort delete via MediaStore when "All files access" isn't granted. Removes media this
+     * app is allowed to delete (its own, and on Android < 11 anything). On Android 11+ media created
+     * by other apps needs user consent to delete, so those are skipped (counted as not removed).
+     */
+    private fun mediaStoreWipe(c: Context): Int {
+        var n = 0
+        val uris = buildList {
+            add(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+            add(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            add(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+            if (Build.VERSION.SDK_INT >= 29) add(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+        }
+        for (u in uris) {
+            try {
+                c.contentResolver.query(u, arrayOf(android.provider.MediaStore.MediaColumns._ID), null, null, null)?.use { cur ->
+                    val idCol = cur.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID)
+                    while (cur.moveToNext()) {
+                        val item = android.content.ContentUris.withAppendedId(u, cur.getLong(idCol))
+                        try { if (c.contentResolver.delete(item, null, null) > 0) n++ } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return n
     }
 }
 

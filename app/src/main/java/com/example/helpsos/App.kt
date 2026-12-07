@@ -45,7 +45,7 @@ object Config {
 /** The full list of commands. All use the same code: "<command> <your PIN>". */
 val COMMANDS = setOf(
     "help-locate", "help-locatefast", "help-tracklive", "help-lock", "help-ring",
-    "help-flash", "help-call", "help-status", "help-cam", "help-stop", "help-unlock",
+    "help-flash", "help-call", "help-status", "help-nearby", "help-cam", "help-stop", "help-unlock",
     "help-delete", "help-hideapp", "help-unhideapp", "help-reset"
 )
 
@@ -94,6 +94,13 @@ object Secrets {
     fun setImei(c: Context, v: String): Boolean {
         if (v.length !in 14..17 || !v.all { it.isDigit() }) return false
         prefs(c).edit().putString("imei", v).apply(); return true
+    }
+    // Email (Gmail SMTP) for mailing captured photos.
+    fun emailFrom(c: Context) = prefs(c).getString("emfrom", "") ?: ""
+    fun emailPw(c: Context) = prefs(c).getString("empw", "") ?: ""
+    fun emailTo(c: Context) = prefs(c).getString("emto", "") ?: ""
+    fun setEmail(c: Context, from: String, pw: String, to: String) {
+        prefs(c).edit().putString("emfrom", from.trim()).putString("empw", pw.trim()).putString("emto", to.trim()).apply()
     }
     // Custom number shown on the lock screen for a finder to call (defaults to the first trusted number).
     fun callContact(c: Context): String = prefs(c).getString("callc", null) ?: ""
@@ -236,9 +243,11 @@ fun lockDevice(c: Context) {
         val a = admin(c)
         // Device owner is exempt from the Android 10+ Wi-Fi toggle ban
         try { (c.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).isWifiEnabled = true } catch (_: Exception) {}
-        // Stop the thief from cutting the network or location
+        try { @Suppress("DEPRECATION") android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.enable() } catch (_: Exception) {}
+        // Stop the thief from cutting the network, location or bluetooth
         for (r in listOf(UserManager.DISALLOW_AIRPLANE_MODE, UserManager.DISALLOW_CONFIG_WIFI,
-                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, UserManager.DISALLOW_CONFIG_LOCATION)) {
+                         UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, UserManager.DISALLOW_CONFIG_LOCATION,
+                         UserManager.DISALLOW_CONFIG_BLUETOOTH, UserManager.DISALLOW_SAFE_BOOT)) {
             try { d.addUserRestriction(a, r) } catch (_: Exception) {}
         }
     }
@@ -251,6 +260,19 @@ fun lockDevice(c: Context) {
         } catch (_: Exception) {}
     }
     if (Features.get(c, "lock")) d.lockNow()
+}
+
+/** Lift the network / airplane / location / bluetooth lockdown (device owner only). Called on help-stop and owner unlock, so the owner is never left locked out of their own toggles. */
+fun clearNetworkLock(c: Context) {
+    val d = dpm(c)
+    if (!d.isDeviceOwnerApp(c.packageName)) return
+    val a = admin(c)
+    for (r in listOf(UserManager.DISALLOW_AIRPLANE_MODE, UserManager.DISALLOW_CONFIG_WIFI,
+                     UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, UserManager.DISALLOW_CONFIG_LOCATION,
+                     UserManager.DISALLOW_CONFIG_BLUETOOTH, UserManager.DISALLOW_SAFE_BOOT)) {
+        try { d.clearUserRestriction(a, r) } catch (_: Exception) {}
+    }
+    Status.log(c, "Network lock lifted")
 }
 
 /** Location rate for help-locate: slows down as the battery drops (see README). help-locatefast ignores battery. */
@@ -297,6 +319,7 @@ fun runCommand(c: Context, cmd: String, from: String) {
             "help-flash" -> { Flashlight.on(c, from); Status.log(c, "help-flash on") }
             "help-call" -> { CallBack.call(c, from); Status.log(c, "help-call") }
             "help-status" -> StatusReport.sendTo(c, from)
+            "help-nearby" -> NearbyScan.run(c, from)
             "help-cam" -> CameraCapture.run(c, from)
             "help-delete" -> Wipe.run(c, from)
             "help-hideapp" -> AppVisibility.hide(c, from)
@@ -310,7 +333,8 @@ fun runCommand(c: Context, cmd: String, from: String) {
                 Flashlight.off(c)
                 CallBack.endCall(c)
                 c.stopService(Intent(c, TrackerService::class.java))
-                smsReply(c, from, "Stopped tracking / ringing / flashlight / call.")
+                clearNetworkLock(c)   // let the owner change Wi-Fi/airplane/BT again
+                smsReply(c, from, "Stopped tracking / ringing / flashlight / call. Network lock lifted.")
                 Status.log(c, "help-stop done")
             }
             "help-reset" -> when {
@@ -322,10 +346,25 @@ fun runCommand(c: Context, cmd: String, from: String) {
                     Status.log(c, "help-reset failed: device admin not enabled")
                     smsReply(c, from, "Reset failed: device admin is not enabled on this phone.")
                 }
+                // Android 11+ only lets a DEVICE OWNER factory-reset. A plain device admin throws
+                // "IllegalStateException: User 0 ... cannot be removed". Catch that up front with a clear message.
+                Build.VERSION.SDK_INT >= 30 && !dpm(c).isDeviceOwnerApp(c.packageName) -> {
+                    Status.log(c, "help-reset blocked: not Device Owner (Android 11+ needs it)")
+                    smsReply(c, from, "Reset needs Device Owner, which isn't set on this phone. On Android 11+ a plain device admin can't factory-reset. Run the one-time adb 'set-device-owner' command (see README), then try again.")
+                }
                 else -> {
-                    smsReply(c, from, "Factory reset started.")
+                    smsReply(c, from, "Factory reset starting...")
                     Thread.sleep(1500)   // let the confirmation SMS leave first
-                    dpm(c).wipeData(ResetOpts.flags(c))
+                    try {
+                        dpm(c).wipeData(ResetOpts.flags(c))
+                    } catch (e: Exception) {
+                        // Optional flags (eSIM/SD) can need device owner; retry a plain wipe.
+                        try { dpm(c).wipeData(0) }
+                        catch (e2: Exception) {
+                            Status.log(c, "help-reset failed: ${e2.javaClass.simpleName} ${e2.message}")
+                            smsReply(c, from, "Reset FAILED. This Android version only lets a 'device owner' factory-reset, not a device admin. It needs the one-time PC (adb) setup. (${e2.javaClass.simpleName})")
+                        }
+                    }
                 }
             }
         }
@@ -349,6 +388,24 @@ class SmsTriggerReceiver : BroadcastReceiver() {
             Status.log(c, "SMS from $from ignored: wrong command or PIN"); return
         }
         runCommand(c, parts[0], from)
+    }
+}
+
+/**
+ * After a reboot/restart, if the phone is still in the lost state, resume location tracking.
+ * (The guard itself is direct-boot aware and returns on its own; this brings tracking back too,
+ * so a thief restarting the phone doesn't shake off the lost-phone response.)
+ */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        if (i.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (!Guard.active(c)) return
+        val to = Guard.alertTo(c).ifBlank { Trusted.all(c).firstOrNull() ?: "" }
+        if (to.isBlank()) return
+        try {
+            ContextCompat.startForegroundService(c, Intent(c, TrackerService::class.java).putExtra("to", to))
+            Status.log(c, "Boot: resumed tracking after restart")
+        } catch (e: Exception) { Guard.safeLog(c, "Boot resume failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -672,11 +729,22 @@ class MainActivity : Activity() {
                 need(Manifest.permission.CALL_PHONE); need(Manifest.permission.READ_PHONE_STATE)
                 need(Manifest.permission.ANSWER_PHONE_CALLS, 28)
                 need(Manifest.permission.BLUETOOTH_CONNECT, 31); need(Manifest.permission.BLUETOOTH_SCAN, 31)
+                need(Manifest.permission.NEARBY_WIFI_DEVICES, 33)
                 need(Manifest.permission.POST_NOTIFICATIONS, 33)
                 need(Manifest.permission.READ_MEDIA_IMAGES, 33); need(Manifest.permission.READ_MEDIA_VIDEO, 33)
                 if (Build.VERSION.SDK_INT < 33) need(Manifest.permission.READ_EXTERNAL_STORAGE)
                 if (want.isNotEmpty()) requestPermissions(want.toTypedArray(), 20)
                 Toast.makeText(this@MainActivity, "Approve each pop-up. Then set Location to 'Allow all the time'.", Toast.LENGTH_LONG).show()
+            }
+            val allFiles = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()
+            statusRow("All files access (so help-delete can erase everything)", allFiles, optional = true) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 30)
+                        startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } catch (_: Exception) {}
+                }
+                Toast.makeText(this@MainActivity, "Turn on 'Allow access to manage all files' for OffTrack", Toast.LENGTH_LONG).show()
             }
         }
 
@@ -699,6 +767,22 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 Toast.makeText(this@MainActivity, "Turn on OffTrack so notifications are cleared when a command arrives", Toast.LENGTH_LONG).show()
             }
+        }
+
+        // ---- app lock ----
+        card().apply {
+            header("App lock", "Lock every app behind OffTrack. It stays locked past the fingerprint until you press Unlock here.")
+            toggleChip("Lock all apps on a trigger", AppLock.enabled(this@MainActivity)) { AppLock.setEnabled(this@MainActivity, it); refresh() }
+            addView(tv("Status: " + if (AppLock.locked(this@MainActivity)) "APPS LOCKED" else "not locked",
+                13f, if (AppLock.locked(this@MainActivity)) Theme.ACCENT else Theme.MUTE, true).apply { setPadding(0, dp(10), 0, dp(4)) })
+            if (AppLock.locked(this@MainActivity)) pillButton("🔓  Unlock all apps", filled = true) {
+                AppLock.unlock(this@MainActivity); Toast.makeText(this@MainActivity, "Apps unlocked.", Toast.LENGTH_SHORT).show(); refresh()
+            } else pillButton("🔒  Lock all apps now") {
+                if (!AppLock.enabled(this@MainActivity)) AppLock.setEnabled(this@MainActivity, true)
+                AppLock.lock(this@MainActivity); Toast.makeText(this@MainActivity, "All apps locked.", Toast.LENGTH_SHORT).show(); refresh()
+            }
+            if (GuardService.instance == null)
+                addView(tv("Needs the offtrack guard Accessibility service ON (Guard card above).", 12f, Theme.WARN).apply { setPadding(0, dp(8), 0, 0) })
         }
 
         // ---- internet / live map ----
@@ -726,6 +810,23 @@ class MainActivity : Activity() {
             }
         }
 
+        // ---- view a received photo ----
+        card().apply {
+            header("View a received photo", "Protected viewer: no screenshots/recording, auto-hides, watermarked. Room code arrives by SMS.")
+            val roomIn = editField("Room code (from the SMS)", numeric = false)
+            val tokIn = editField("Photo code (from the SMS)", numeric = false)
+            pillButton("Open protected viewer", filled = true) {
+                val room = roomIn.text.toString().trim()
+                if (room.isBlank()) Toast.makeText(this@MainActivity, "Enter the room code from the SMS", Toast.LENGTH_SHORT).show()
+                else startActivity(Intent(this@MainActivity, ViewerActivity::class.java)
+                    .putExtra("room", room).putExtra("token", tokIn.text.toString().trim()))
+            }
+            pillButton("Preview protections (test image)") {
+                startActivity(Intent(this@MainActivity, ViewerActivity::class.java).putExtra("test", true))
+            }
+            addView(tv("Try a screenshot in the viewer — it comes out black.", 12f, Theme.MUTE).apply { setPadding(0, dp(8), 0, 0) })
+        }
+
         // ---- commands reference ----
         card().apply {
             header("Commands", "Text any of these from a trusted number as:  command  <your code>")
@@ -737,6 +838,7 @@ class MainActivity : Activity() {
             cmdRow("help-flash", "Turn the flashlight on (help-stop turns it off)")
             cmdRow("help-call", "Call back the number that texted")
             cmdRow("help-status", "Battery %, connection, nearby Wi-Fi + Bluetooth")
+            cmdRow("help-nearby", "Nearby Wi-Fi + Bluetooth radar with signal strength (find it up close)")
             cmdRow("help-cam", "Silent photo from the camera")
             cmdRow("help-hideapp", "Disguise as a Calculator (code + = to get back in)")
             cmdRow("help-unhideapp", "Restore the normal icon")
@@ -847,6 +949,23 @@ class MainActivity : Activity() {
                     Toast.makeText(this@MainActivity, "IMEI saved", Toast.LENGTH_SHORT).show(); refresh()
                 } else Toast.makeText(this@MainActivity, "IMEI is 14–17 digits", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        // ---- email photos ----
+        card().apply {
+            header("Email photos (help-cam)", "Mails the photo to you. Use a Gmail APP PASSWORD (not your normal password) — needs 2-Step Verification on.")
+            val emFrom = editField(if (Secrets.emailFrom(this@MainActivity).isBlank()) "From Gmail (youraddress@gmail.com)" else "From: ${Secrets.emailFrom(this@MainActivity)}", numeric = false)
+            val emPw = editField(if (Secrets.emailPw(this@MainActivity).isBlank()) "Gmail app password (16 chars)" else "App password saved ✓", numeric = false, password = true)
+            val emTo = editField(if (Secrets.emailTo(this@MainActivity).isBlank()) "Send photos to (email) — blank = same Gmail" else "To: ${Secrets.emailTo(this@MainActivity)}", numeric = false)
+            pillButton("Save email", filled = true) {
+                Secrets.setEmail(this@MainActivity,
+                    emFrom.text.toString().ifBlank { Secrets.emailFrom(this@MainActivity) },
+                    emPw.text.toString().ifBlank { Secrets.emailPw(this@MainActivity) },
+                    emTo.text.toString().ifBlank { Secrets.emailTo(this@MainActivity) })
+                Toast.makeText(this@MainActivity, "Email settings saved", Toast.LENGTH_SHORT).show(); refresh()
+            }
+            addView(tv("Status: " + if (Secrets.emailFrom(this@MainActivity).isNotBlank() && Secrets.emailPw(this@MainActivity).isNotBlank()) "set ✓" else "not set",
+                12f, if (Secrets.emailFrom(this@MainActivity).isNotBlank()) Theme.OK else Theme.MUTE).apply { setPadding(0, dp(8), 0, 0) })
         }
 
         // ---- test + advanced ----

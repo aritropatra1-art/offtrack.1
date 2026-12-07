@@ -1,0 +1,9 @@
+rules_version = '2';
+// Photos are read/written only by the Cloud Functions (Admin SDK). No direct client access.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

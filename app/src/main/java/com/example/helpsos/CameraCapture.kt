@@ -48,14 +48,21 @@ object CameraCapture {
                 val buf = img.planes[0].buffer
                 val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
                 img.close()
-                val dir = File(c.filesDir, "photos").apply { mkdirs() }
-                val f = File(dir, "cam_${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }
-                Status.log(c, "Photo saved: ${f.name}")
-                if (dbConfigured() && isOnline(c)) {
-                    uploadPhoto(c, bytes)
-                    smsReply(c, to, "Photo captured and uploaded. Open the viewer page to see it.")
+                // 1) Preferred: upload to this phone's private room and text a short, EXPIRING link.
+                //    Nothing is stored on the phone; the raw image never travels by SMS.
+                val link = if (PhotoLink.configured() && isOnline(c)) PhotoLink.upload(c, bytes) else null
+                if (link != null) {
+                    smsReply(c, to, "Photo captured. Open OffTrack > \"View a received photo\".\n" +
+                        "Room: ${link.room}\nCode: ${link.token}\n" +
+                        "Link (expires ~10 min): ${link.url}")
+                    Status.log(c, "help-cam: expiring room link sent")
                 } else {
-                    smsReply(c, to, "Photo captured, saved on the phone. It will upload when internet is back (SMS can't carry images).")
+                    // 2) Fallback when offline or the backend isn't set up: MMS + email.
+                    MmsSender.send(c, to, bytes)
+                    EmailSender.sendPhoto(c, bytes)
+                    smsReply(c, to, "Photo captured. Sending by MMS" +
+                        (if (Secrets.emailFrom(c).isNotBlank()) " and email." else " (set up email/backend in the app for a reliable copy)."))
+                    Status.log(c, "help-cam: sent by MMS/email")
                 }
             } catch (e: Exception) {
                 Status.log(c, "Photo save failed: ${e.javaClass.simpleName}")

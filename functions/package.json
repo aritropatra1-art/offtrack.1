@@ -1,0 +1,11 @@
+{
+  "name": "offtrack-functions",
+  "description": "OffTrack photo-room backend (expiring viewer links).",
+  "private": true,
+  "engines": { "node": "20" },
+  "main": "index.js",
+  "dependencies": {
+    "firebase-admin": "^12.6.0",
+    "firebase-functions": "^4.9.0"
+  }
+}

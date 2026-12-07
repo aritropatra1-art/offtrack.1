@@ -46,6 +46,7 @@ object Guard {
 
     /** Called from help-locate (normal, unlocked storage available). */
     fun activate(c: Context, from: String) {
+        AppLock.lock(c)   // if the per-app lock feature is on, lock every app now (independent of the guard)
         if (!Features.get(c, "guard")) return
         if (!Secrets.lockIsCustom(c)) {
             Status.log(c, "Guard skipped: set your own lock password in the app first"); return
@@ -67,6 +68,7 @@ object Guard {
     fun release(c: Context, why: String) {
         p(c).edit().putBoolean("on", false).putLong("pwOkAt", 0).putInt("fails", 0).apply()
         GuardService.instance?.refresh()
+        clearNetworkLock(c)   // owner unlocked (or help-unlock): restore their Wi-Fi/airplane/BT toggles
         safeLog(c, "Guard released ($why)")
     }
 
@@ -102,6 +104,21 @@ object Guard {
     }
 }
 
+/**
+ * Per-app lock: once locked, every app (even system apps) is covered by an OffTrack screen and
+ * STAYS locked — the guard's password+fingerprint does NOT clear it — until the owner opens
+ * OffTrack and presses "Unlock all apps". The launcher, dialer (for emergency calls), system UI
+ * and OffTrack itself stay reachable so the phone isn't fully bricked.
+ */
+object AppLock {
+    private fun p(c: Context) = c.getSharedPreferences("applock", 0)
+    fun enabled(c: Context) = p(c).getBoolean("enabled", false)
+    fun setEnabled(c: Context, v: Boolean) { p(c).edit().putBoolean("enabled", v).apply(); if (!v) unlock(c) }
+    fun locked(c: Context) = p(c).getBoolean("locked", false)
+    fun lock(c: Context) { if (enabled(c)) { p(c).edit().putBoolean("locked", true).apply(); GuardService.instance?.refreshAppLock() } }
+    fun unlock(c: Context) { p(c).edit().putBoolean("locked", false).apply(); GuardService.instance?.refreshAppLock() }
+}
+
 /** Accessibility service that draws the guard and blocks the shade / power menu / airplane mode. */
 class GuardService : AccessibilityService() {
     companion object { @Volatile var instance: GuardService? = null }
@@ -114,6 +131,14 @@ class GuardService : AccessibilityService() {
     private var typed = StringBuilder()
     private var dots: TextView? = null
     private var msg: TextView? = null
+    private var appOverlay: View? = null
+    private val launchers by lazy {
+        try {
+            packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0
+            ).mapNotNull { it.activityInfo?.packageName }.toSet()
+        } catch (_: Exception) { emptySet() }
+    }
 
     private val wm get() = getSystemService(WINDOW_SERVICE) as WindowManager
 
@@ -147,6 +172,7 @@ class GuardService : AccessibilityService() {
         instance = null
         try { unregisterReceiver(rx) } catch (_: Exception) {}
         hideOverlay()
+        hideAppOverlay()
         super.onDestroy()
     }
 
@@ -169,7 +195,9 @@ class GuardService : AccessibilityService() {
     private val shadeIds = listOf("quick_settings", "qs_frame", "qs_panel", "quick_qs", "expanded_qs", "qs_tile")
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (e == null || repairing || !Guard.active(this)) return
+        if (e == null) return
+        if (AppLock.locked(this)) handleAppLock(e.packageName?.toString() ?: "")
+        if (repairing || !Guard.active(this)) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastScan < 250) return
         lastScan = now
@@ -240,6 +268,53 @@ class GuardService : AccessibilityService() {
                 refresh()
             }, 1200)
         }, 800)
+    }
+
+    // ---------------- per-app lock ----------------
+
+    fun refreshAppLock() { h.post { if (!AppLock.locked(this)) hideAppOverlay() } }
+
+    private fun allowedWhileLocked(pkg: String): Boolean {
+        if (pkg.isEmpty() || pkg == packageName || pkg == "com.android.systemui") return true
+        if (pkg in launchers) return true
+        // keep phone/emergency reachable
+        if (pkg.contains("dialer") || pkg.contains("incallui") || pkg == "com.android.phone" || pkg.contains("emergency")) return true
+        return false
+    }
+
+    private fun handleAppLock(pkg: String) = h.post {
+        if (!AppLock.locked(this)) { hideAppOverlay(); return@post }
+        if (allowedWhileLocked(pkg)) hideAppOverlay() else showAppOverlay()
+    }
+
+    private fun showAppOverlay() {
+        if (appOverlay != null) return
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.OPAQUE
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0B1420")); setPadding(48, 48, 48, 48); isClickable = true
+        }
+        root.addView(TextView(this).apply { text = "🔒 Locked by OffTrack"; setTextColor(Color.WHITE); textSize = 24f; gravity = Gravity.CENTER })
+        root.addView(TextView(this).apply {
+            text = "Open OffTrack and press “Unlock all apps”."; setTextColor(Color.LTGRAY); textSize = 15f
+            gravity = Gravity.CENTER; setPadding(0, 24, 0, 24)
+        })
+        root.addView(Button(this).apply {
+            text = "Open OffTrack"; isAllCaps = false
+            setOnClickListener {
+                try { startActivity(Intent(this@GuardService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            }
+        })
+        try { wm.addView(root, lp); appOverlay = root } catch (_: Exception) {}
+    }
+
+    private fun hideAppOverlay() {
+        appOverlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        appOverlay = null
     }
 
     // ---------------- the lock screen ----------------

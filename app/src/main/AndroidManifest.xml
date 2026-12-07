@@ -18,6 +18,8 @@
   <uses-permission android:name="android.permission.CAMERA"/>
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
   <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+  <!-- Android 13+: scan nearby Wi-Fi (used for the help-nearby radar / indoor positioning). -->
+  <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"/>
   <uses-permission android:name="android.permission.BLUETOOTH"/>
   <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
   <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
@@ -35,6 +37,8 @@
   <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission"/>
   <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <!-- Resume tracking after a reboot if the phone is still in the lost state. -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
   <uses-feature android:name="android.hardware.camera" android:required="false"/>
   <application android:label="OffTrack" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false">
     <activity android:name=".MainActivity" android:exported="true"/>
@@ -71,6 +75,12 @@
         <action android:name="android.provider.Telephony.SMS_RECEIVED"/>
       </intent-filter>
     </receiver>
+    <!-- Resume the lost-phone response after a restart. -->
+    <receiver android:name=".BootReceiver" android:exported="true" android:directBootAware="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+      </intent-filter>
+    </receiver>
     <receiver android:name=".AdminReceiver" android:exported="true"
         android:permission="android.permission.BIND_DEVICE_ADMIN">
       <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin"/>
@@ -85,6 +95,9 @@
     </service>
     <activity android:name=".UnlockActivity" android:exported="false"
         android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+    <!-- Protected photo viewer: FLAG_SECURE (no screenshots/recording), timed reveal, watermark. -->
+    <activity android:name=".ViewerActivity" android:exported="false"
+        android:excludeFromRecents="true"/>
     <service android:name=".TrackerService" android:exported="false"
         android:foregroundServiceType="location"/>
     <!-- Travel Mode -->
@@ -95,6 +108,12 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
           android:value="Pinned battery-saving location toggle controlled by the user"/>
     </service>
+    <!-- Shares the captured photo's MMS PDU with the carrier MMS service. -->
+    <provider android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.fileprovider"
+        android:exported="false" android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/>
+    </provider>
     <!-- Clears notifications on a trigger (needs the user to grant Notification access). -->
     <service android:name=".OffTrackNLS" android:exported="true"
         android:label="OffTrack (clear notifications)"

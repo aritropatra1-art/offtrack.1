@@ -1,0 +1,12 @@
+{
+  "functions": { "source": "functions" },
+  "hosting": {
+    "public": "public",
+    "rewrites": [
+      { "source": "/uploadPhoto", "function": "uploadPhoto" },
+      { "source": "/viewPhoto", "function": "viewPhoto" }
+    ]
+  },
+  "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },
+  "storage": { "rules": "storage.rules" }
+}
