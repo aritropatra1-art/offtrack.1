@@ -617,7 +617,7 @@ class MainActivity : Activity() {
             addView(tv("📍", 30f).apply { layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(8) } })
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(tv("offtrack", 26f, Theme.TEXT, true))
+                addView(tv("OffTrack", 26f, Theme.TEXT, true))
                 addView(tv("Lost-phone control over SMS", 13f, Theme.MUTE))
             })
         })
